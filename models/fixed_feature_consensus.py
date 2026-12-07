@@ -6,6 +6,15 @@ import numpy as np
 import pandas as pd
 from joblib import load,dump
 from sklearn.metrics import accuracy_score
+from sklearn.model_selection import train_test_split
+
+TRAIN_LIMIT=10000
+VALIDATION_LIMIT=2000
+
+def subset(d,n,seed):
+    if len(d)<=n: return d
+    a,_=train_test_split(d,train_size=n,stratify=d.label,random_state=seed)
+    return a
 from train import FILES,FEATURES,CLASSES,load_data,fit,metrics,cascade_set,cascade_predict
 from consensus import consensus_order
 
@@ -23,6 +32,7 @@ def inputs():
         for part,d in zip(("train","validation","test"),parts):
             ix=saved.loc[(saved.model==name)&(saved.partition==part),"row_index"].to_numpy()
             np.testing.assert_array_equal(ix,d.index.to_numpy())
+    splits={name:(subset(tr,TRAIN_LIMIT,c["seed"]),subset(va,VALIDATION_LIMIT,c["seed"]),te) for name,(tr,va,te) in splits.items()}
     return c,b,splits
 
 def rank_shard(name,chunk,out):
@@ -61,9 +71,7 @@ def individual(name,chunk,ranking,out):
     rows=[]
     for k in range(chunk*7+1,min(63,(chunk+1)*7)+1):
         f=order[:k]
-        # At 63 features reuse the original model and its original column order.
-        m=b["models"][name] if k==63 else fit(tr,f,b["parameters"][name])
-        if k==63: f=FEATURES
+        m=fit(tr,f,b["parameters"][name])
         score=accuracy_score(va.label,m.predict(va[f]))
         rows.append(dict(model=name,features=k,validation_accuracy=score))
         dump(dict(model=m,features=f,parameters=b["parameters"][name]),out/f"individual_{name}_{k}.joblib",compress=3)
@@ -94,7 +102,7 @@ def reduced(chunk,consensus,out):
         f=order[:k] if k<63 else FEATURES
         models={}; row={"features":k}; report={}
         for name,(tr,va,te) in splits.items():
-            m=b["models"][name] if k==63 else fit(tr,f,b["parameters"][name])
+            m=fit(tr,f,b["parameters"][name])
             models[name]=m
             row[name+"_validation"]=float(accuracy_score(va.label,m.predict(va[f])))
             pred=m.predict(te[f])
@@ -104,8 +112,9 @@ def reduced(chunk,consensus,out):
         report["cascade"]=metrics(test.entanglement,cascade_predict(models,test,f),CLASSES)
         row["cascade_test"]=report["cascade"]["accuracy"]
         if k==63:
-            for name in (*FILES,"cascade"):
-                assert abs(row[name+"_test"]-c["test"]["accuracy"][name])<1e-10
+            baseline={name:metrics(te.label,b["models"][name].predict(te[FEATURES]),[0,1],b["models"][name].decision_function(te[FEATURES])) for name,(_,_,te) in splits.items()}
+            baseline["cascade"]=metrics(test.entanglement,cascade_predict(b["models"],test,FEATURES),CLASSES)
+            write_json(out/"full_training_baseline.json",baseline)
         reports[str(k)]=report; rows.append(row)
         dump(dict(models=models,features=f,parameters=b["parameters"],classes=CLASSES),out/f"consensus_{k}.joblib",compress=3)
         print(k,row,flush=True)
@@ -121,6 +130,10 @@ def summarize(root,ranking,consensus,out):
     for p in sorted(root.rglob("metrics.json")):
         m=json.loads(p.read_text()); assert not set(m)&set(reports); reports.update(m)
     assert set(reports)==set(map(str,range(3,64)))
+    baseline_files=list(root.rglob("full_training_baseline.json"))
+    assert len(baseline_files)==1
+    baseline=json.loads(baseline_files[0].read_text())
+    write_json(out/"full_training_baseline.json",baseline)
     d.to_csv(out/"consensus_ablation.csv",index=False); write_json(out/"consensus_metrics.json",reports)
     ind=pd.read_csv(consensus/"individual_ablation.csv")
     for name in FILES:
@@ -133,9 +146,10 @@ def summarize(root,ranking,consensus,out):
     for name in FILES:
         x=ind[ind.model==name]; plt.plot(x.features.iloc[1:],100*x.accuracy_gain.iloc[1:],label=name)
     plt.xlabel("Rank of added observable"); plt.ylabel("Validation accuracy gain (pp)"); plt.legend(); plt.tight_layout(); plt.savefig(out/"fluctuations_in_accuracy.png",dpi=220); plt.close()
-    lines=["# Fixed Mixed-B feature consensus","50 permutations per observable on the full validation set; fixed split and hyperparameters. No OOD or noise.","","| Observables | GHZ | W | B | Cascade |","|---:|---:|---:|---:|---:|"]
+    lines=["# Fixed Mixed-B feature consensus","50 permutations per observable on a fixed stratified 2,000-row validation subset. Reduced models use 10,000 training rows per classifier, full 15,000-row binary and 30,000-row cascade tests. All curve points including 63 use the same reduced training subset. The original 70,000-row trained models are retained as a separate baseline. Fixed hyperparameters. No OOD or noise.","","| Observables | GHZ | W | B | Cascade |","|---:|---:|---:|---:|---:|"]
     for k in (3,10,20,30,40,50,60,63):
         row=d[d.features==k].iloc[0]; lines.append("| "+str(k)+" | "+" | ".join(f"{row[n+'_test']:.2%}" for n in (*FILES,"cascade"))+" |")
+    lines.extend(["","Original full-training baseline (70,000 training rows per classifier): "+", ".join(f"{n}: {baseline[n][\'accuracy\']:.2%}" for n in (*FILES,"cascade"))])
     (out/"summary.md").write_text("\n".join(lines)+"\n")
     print("\n".join(lines))
 
