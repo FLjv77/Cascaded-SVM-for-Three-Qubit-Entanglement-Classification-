@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "selected_variant": "mixed_b",
+  "reference_variant": "reference",
+  "dataset_release": "fixed-bs-v1-n100000-s42-f0.7",
+  "model_archive": "models-45904973899-1.tar.gz",
+  "model_path": "fixed_results/mixed_b.joblib",
+  "run_id": 45904973899,
+  "training_commit": "d8448acc7b8fba6ec75c76b83ba3ddf72cdc4158",
+  "features": 63,
+  "seed": 42,
+  "selection_reason": "Broader B-minus-S coverage using convex biseparable mixtures with NPT certification; selected by user for revision, not proof of universal superiority.",
+  "test": {
+    "variant": "mixed_b",
+    "accuracy": {
+      "GHZ": 0.9691333333333333,
+      "W": 0.9824666666666667,
+      "B": 0.9292666666666667,
+      "cascade": 0.9329333333333333
+    },
+    "roc_auc": {
+      "GHZ": 0.9965586488888889,
+      "W": 0.9985349155555555,
+      "B": 0.9798956444444445
+    },
+    "cascade_confusion_matrix": [
+      [
+        6711,
+        473,
+        3,
+        313
+      ],
+      [
+        556,
+        6706,
+        217,
+        21
+      ],
+      [
+        6,
+        110,
+        7364,
+        20
+      ],
+      [
+        46,
+        17,
+        230,
+        7207
+      ]
+    ],
+    "class_order": [
+      "S",
+      "B",
+      "W",
+      "GHZ"
+    ]
+  },
+  "limitations": [
+    "Single seed; held-out generated data, not independent certification benchmark.",
+    "NPT certifies non-full-separability; higher-order DPS symmetric-extension SDP not implemented.",
+    "W and GHZ training datasets unchanged in paired comparison."
+  ]
+}
