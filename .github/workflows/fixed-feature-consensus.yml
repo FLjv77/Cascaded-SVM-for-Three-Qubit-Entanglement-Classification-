@@ -1,0 +1,232 @@
+name: Fixed Mixed-B feature consensus
+on:
+  push:
+    paths:
+      - '.github/workflows/fixed-feature-consensus.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: fixed-feature-consensus
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+jobs:
+  rank:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        model: [GHZ, W, B]
+        chunk: [0,1,2,3,4,5,6,7,8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r models/requirements.txt
+      - name: Restore fixed data and trained models
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$TAG.tar.gz" --pattern "$TAG.tar.gz.sha256" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$TAG.tar.gz.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$TAG.tar.gz"
+          tar -xzf "$MODEL"
+      - run: python models/fixed_feature_consensus.py rank --model ${{ matrix.model }} --chunk ${{ matrix.chunk }} --out result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rank-${{ matrix.model }}-${{ matrix.chunk }}
+          path: result/
+          if-no-files-found: error
+          retention-days: 90
+  combine_rank:
+    needs: rank
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r models/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rank-*
+          path: rank_parts
+          merge-multiple: false
+      - run: python models/fixed_feature_consensus.py combine-rank --root rank_parts --out ranking
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-ranking
+          path: ranking/
+          if-no-files-found: error
+          retention-days: 90
+  individual:
+    needs: combine_rank
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        model: [GHZ, W, B]
+        chunk: [0,1,2,3,4,5,6,7,8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r models/requirements.txt
+      - name: Restore fixed data and trained models
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$TAG.tar.gz" --pattern "$TAG.tar.gz.sha256" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$TAG.tar.gz.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$TAG.tar.gz"
+          tar -xzf "$MODEL"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: combined-ranking
+          path: ranking
+          merge-multiple: true
+      - run: python models/fixed_feature_consensus.py individual --model ${{ matrix.model }} --chunk ${{ matrix.chunk }} --ranking ranking --out result
+      - name: Preserve individual models and metrics
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="individual-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.model }}-${{ matrix.chunk }}.tar.gz"
+          tar -czf "$FILE" result
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: individual-${{ matrix.model }}-${{ matrix.chunk }}
+          path: result/individual.csv
+          if-no-files-found: error
+          retention-days: 90
+  combine_individual:
+    needs: individual
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r models/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: individual-*
+          path: individual_parts
+          merge-multiple: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: combined-ranking
+          path: ranking
+          merge-multiple: true
+      - run: python models/fixed_feature_consensus.py combine-individual --root individual_parts --ranking ranking --out consensus
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-consensus
+          path: consensus/
+          if-no-files-found: error
+          retention-days: 90
+  reduced:
+    needs: combine_individual
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        chunk: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r models/requirements.txt
+      - name: Restore fixed data and trained models
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$TAG.tar.gz" --pattern "$TAG.tar.gz.sha256" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$TAG.tar.gz.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$TAG.tar.gz"
+          tar -xzf "$MODEL"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: combined-consensus
+          path: consensus
+          merge-multiple: true
+      - run: python models/fixed_feature_consensus.py reduced --chunk ${{ matrix.chunk }} --consensus consensus --out result
+      - name: Preserve shared reduced models and metrics
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="consensus-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.chunk }}.tar.gz"
+          tar -czf "$FILE" result
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reduced-${{ matrix.chunk }}
+          path: |
+            result/reduced.csv
+            result/metrics.json
+          if-no-files-found: error
+          retention-days: 90
+  summarize:
+    needs: reduced
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r models/requirements.txt
+      - run: pip install matplotlib==3.10.1
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: reduced-*
+          path: reduced_parts
+          merge-multiple: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: combined-ranking
+          path: ranking
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: combined-consensus
+          path: consensus
+          merge-multiple: true
+      - run: python models/fixed_feature_consensus.py summarize --root reduced_parts --ranking ranking --consensus consensus --out summary
+      - run: cat summary/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Persist final rankings and results
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="feature-summary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tar.gz"
+          tar -czf "$FILE" ranking consensus summary
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feature-consensus-summary
+          path: |
+            ranking/
+            consensus/
+            summary/
+          if-no-files-found: error
+          retention-days: 90
