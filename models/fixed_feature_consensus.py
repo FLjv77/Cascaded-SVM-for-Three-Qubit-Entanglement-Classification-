@@ -149,7 +149,7 @@ def summarize(root,ranking,consensus,out):
     lines=["# Fixed Mixed-B feature consensus","50 permutations per observable on a fixed stratified 2,000-row validation subset. Reduced models use 10,000 training rows per classifier, full 15,000-row binary and 30,000-row cascade tests. All curve points including 63 use the same reduced training subset. The original 70,000-row trained models are retained as a separate baseline. Fixed hyperparameters. No OOD or noise.","","| Observables | GHZ | W | B | Cascade |","|---:|---:|---:|---:|---:|"]
     for k in (3,10,20,30,40,50,60,63):
         row=d[d.features==k].iloc[0]; lines.append("| "+str(k)+" | "+" | ".join(f"{row[n+'_test']:.2%}" for n in (*FILES,"cascade"))+" |")
-    lines.extend(["","Original full-training baseline (70,000 training rows per classifier): "+", ".join(f"{n}: {baseline[n][\'accuracy\']:.2%}" for n in (*FILES,"cascade"))])
+    lines.extend(["","Original full-training baseline (70,000 training rows per classifier): "+", ".join(f"{n}: {baseline[n]['accuracy']:.2%}" for n in (*FILES,"cascade"))])
     (out/"summary.md").write_text("\n".join(lines)+"\n")
     print("\n".join(lines))
 
