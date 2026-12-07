@@ -1,4 +1,4 @@
-name: Fixed Mixed-B feature consensus
+name: Fixed Mixed-B feature consensus (10k training)
 on:
   push:
     paths:
@@ -8,7 +8,7 @@ permissions:
   contents: write
 concurrency:
   group: fixed-feature-consensus
-  cancel-in-progress: false
+  cancel-in-progress: true
 env:
   GH_TOKEN: ${{ github.token }}
   OPENBLAS_NUM_THREADS: '1'
@@ -184,6 +184,7 @@ jobs:
           path: |
             result/reduced.csv
             result/metrics.json
+            result/full_training_baseline.json
           if-no-files-found: error
           retention-days: 90
   summarize:
