@@ -70,12 +70,14 @@ def rows(rng,family,n):
                 if abs(np.log(a)+np.log(b)-np.log(c))>1e-3: break
             rho=edge(a,b,c)
             labels=(1,0,0); gme=fidelity=None
+            # Necessary full-separability inequality by Holder on product decompositions.
+            d=rho.diagonal(); bound=min(np.prod(d[[0,3,5,6]])**.25,np.prod(d[[1,2,4,7]])**.25)
+            if abs(rho[0,7])<=bound+TOL or x_gap(rho)>=-TOL: raise ValueError("Missing edge certificate")
         elif family=="upb":
             rho=rotate(rng,upb()); labels=(1,0,0); gme=fidelity=None
         else:
-            # Preserve original random proposal for non-GME and uncertain GME;
-            # alternate with a GHZ-focused proposal; never relabel ambiguous GME.
-            rho=x_state(rng,concentrated=bool(i%2))
+            # Preserve original random proposal; never relabel ambiguous GME.
+            rho=x_state(rng,concentrated=False)
             gme,fidelity=x_scores(rho)
             # Leave numerical boundary cases unknown; positive GHZ witness is sufficient.
             labels=(None,0,0) if x_gap(rho)<-TOL else (None,None,1 if fidelity>.75+TOL else None)
@@ -86,6 +88,11 @@ def rows(rng,family,n):
             raise ValueError("Expected PPT across A|BC")
         if family=="x" and x_gap(rho)<-TOL and min(minima)<-TOL:
             labels=(1,0,0)  # biseparable and demonstrably not fully separable
+        if family=="x" and x_gap(rho)<-TOL:
+            # Sufficient full separability: each single-coherence X term with
+            # uniform diagonal |z| is a phase-twirled product state; residual diagonal is separable.
+            if np.sum(np.abs(np.fliplr(rho).diagonal()[:4])) < np.min(rho.diagonal().real)-TOL:
+                labels=(0,0,0)
         yield [*features(rho),*labels,gme,fidelity,*minima]
 
 def generate_ood(out,n,seed):
@@ -98,7 +105,7 @@ def generate_ood(out,n,seed):
             w.writerow(LABELS+["label_B","label_W","label_GHZ","gme_concurrence","ghz_fidelity","ppt_A","ppt_B","ppt_C"])
             w.writerows(rows(np.random.default_rng(child),family,n))
     (out/"metadata.json").write_text(json.dumps(dict(seed=seed,samples_per_family=n,
-        unknown_labels="blank; excluded from accuracy",x_positive_criterion="GHZ fidelity > 0.75",
+        unknown_labels="blank; excluded from accuracy",x_proposal="original normalized uniform diagonal and disk-uniform coherences only",x_positive_criterion="GHZ fidelity > 0.75",
         edge_parameters="log-uniform exp(-2) to exp(2), exclude abc separable surface c=ab",
         horodecki_parameters="uniform 0.001 to 0.999"),indent=2))
 
