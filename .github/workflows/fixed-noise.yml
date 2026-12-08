@@ -1,0 +1,69 @@
+name: Fixed Mixed-B certified noise analysis
+on:
+  push:
+    paths:
+      - '.github/workflows/fixed-noise.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile experiments/noise_certified.py experiments/noise.py
+      - run: pip install -r models/requirements.txt matplotlib==3.10.1
+      - name: Restore selected frozen model
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$MODEL"
+      - name: Validate certificates and channels
+        run: |
+          PYTHONPATH=experiments python - <<'PY'
+          import numpy as np
+          from noise_certified import *
+          rng=np.random.default_rng(42)
+          for channel in ("amplitude","phase","depolarizing"):
+              for p in (0,.1,.5):
+                  ks=kraus(channel,p)
+                  np.testing.assert_allclose(sum(k.conj().T@k for k in ks),np.eye(2),atol=1e-12)
+                  for c in CLASSES:
+                      rho,w,h=family(rng,c)
+                      q=noisy(rho,channel,p)
+                      f=g.features(q)
+                      label,*_=certify(q,c,p,f,w,h,biseparable_overlap(w) if w is not None else np.nan)
+                      if label is not None: assert CLASSES.index(label)<=CLASSES.index(c)
+                      if p==0: assert label==c
+                      if c=="S": assert label=="S"
+          # Exact two-qubit PPT after local depolarization, and noiseless GHZ witness.
+          q=noisy(np.kron(np.diag([1.,0.]),g.projector([1,0,0,1])),"depolarizing",.5)
+          assert certify(q,"B",.5,g.features(q),None,None,np.nan)[0]=="S"
+          assert certify(g.GHZ,"GHZ",.01,g.features(g.GHZ),None,g.GHZ,np.nan)[0]=="GHZ"
+          print("Certificate and channel checks passed")
+          PY
+      - name: Run noise analysis
+        run: python experiments/noise_certified.py --model fixed_results/mixed_b.joblib --samples-per-class 100 --seed 3027 --out noise_results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixed-noise-results
+          path: noise_results/
+          if-no-files-found: error
+      - name: Persist results
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="noise-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tar.gz"
+          tar -czf "$FILE" noise_results
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
