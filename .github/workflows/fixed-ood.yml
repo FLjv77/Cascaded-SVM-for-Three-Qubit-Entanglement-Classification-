@@ -1,0 +1,62 @@
+name: Fixed Mixed-B OOD validation
+on:
+  push:
+    paths:
+      - '.github/workflows/fixed-ood.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile dataset_generation/generate_ood.py models/evaluate_ood.py
+      - run: pip install -r models/requirements.txt
+      - name: Restore selected frozen model
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$MODEL"
+      - name: Generate and certify existing OOD families
+        run: python dataset_generation/generate_ood.py --samples-per-family 1000 --seed 2027
+      - name: Evaluate frozen full model
+        run: python models/evaluate_ood.py --model fixed_results/mixed_b.joblib
+      - name: Publish coverage and metrics
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("ood_results/metrics.json"))
+          print("| Family | Model | Certified / total | Accuracy |")
+          print("|---|---|---:|---:|")
+          for family,models in r.items():
+              for model,v in models.items():
+                  a=v["accuracy"]
+                  score="N/A" if a is None else format(a,".2%")
+                  print(f"| {family} | {model} | {v['n_certified']} / {v['n_total']} | {score} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixed-ood-results
+          path: |
+            ood_datasets/
+            ood_results/
+          if-no-files-found: error
+      - name: Persist results
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="ood-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tar.gz"
+          tar -czf "$FILE" ood_datasets ood_results
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
