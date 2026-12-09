@@ -1,0 +1,41 @@
+name: Revision noise figures
+on:
+  push:
+    paths:
+      - '.github/workflows/revision-noise.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  plot:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy==2.2.6 pandas==2.2.3 matplotlib==3.10.1
+      - name: Restore archived noise results
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE=noise-48014229857-1.tar.gz
+          gh release download "$TAG" --pattern "$FILE" --pattern "$FILE.sha256"
+          sha256sum -c "$FILE.sha256"
+          tar -xzf "$FILE"
+      - name: Plot original-style figures
+        run: python experiments/plot_revision_noise.py --source noise_results/noise_certified.csv --out noise_figures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: revision-noise-figures
+          path: noise_figures/
+          if-no-files-found: error
+      - name: Persist figures
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="noise-figures-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.zip"
+          zip -r "$FILE" noise_figures
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
