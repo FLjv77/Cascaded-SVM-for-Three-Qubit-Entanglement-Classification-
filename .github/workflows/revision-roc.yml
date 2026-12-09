@@ -1,0 +1,75 @@
+name: Revision ROC figures
+on:
+  push:
+    paths:
+      - '.github/workflows/revision-roc.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        model: [GHZ, W, B]
+        kernel: ['rbf','2','3','4','5']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile experiments/plot_revision_roc.py
+      - run: pip install -r models/requirements.txt
+      - name: Restore exact dataset and model
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$TAG.tar.gz" --pattern "$TAG.tar.gz.sha256" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$TAG.tar.gz.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$TAG.tar.gz"
+          tar -xzf "$MODEL"
+      - name: Evaluate actual held-out decision scores
+        run: python experiments/plot_revision_roc.py evaluate --model ${{ matrix.model }} --kernel ${{ matrix.kernel }} --out result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roc-scores-${{ matrix.model }}-${{ matrix.kernel }}
+          path: result/
+          if-no-files-found: error
+  plot:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r models/requirements.txt matplotlib==3.10.1
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: roc-scores-*
+          path: roc_parts
+          merge-multiple: false
+      - run: python experiments/plot_revision_roc.py plot --root roc_parts --out roc_figures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: revision-roc-figures
+          path: roc_figures/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Publish figures permanently
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="roc-figures-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.zip"
+          zip -r "$FILE" roc_figures roc_parts
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
