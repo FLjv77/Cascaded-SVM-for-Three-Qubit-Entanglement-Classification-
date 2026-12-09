@@ -1,0 +1,175 @@
+name: Full 70k feature consensus
+on:
+  push:
+    paths:
+      - '.github/workflows/full-feature-consensus.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+jobs:
+  ranking:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile models/full_feature_consensus.py
+      - run: pip install -r models/requirements.txt
+      - name: Restore previous permutation ranking
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE=feature-summary-47915695486-1.tar.gz
+          gh release download "$TAG" --pattern "$FILE" --pattern "$FILE.sha256"
+          sha256sum -c "$FILE.sha256"
+          tar -xzf "$FILE" ranking
+          test -f ranking/rankings.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ranking-70k
+          path: ranking/
+          if-no-files-found: error
+  individual:
+    needs: ranking
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        model: [GHZ, W, B]
+        chunk: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile models/full_feature_consensus.py
+      - run: pip install -r models/requirements.txt
+      - name: Restore fixed data and trained models
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$TAG.tar.gz" --pattern "$TAG.tar.gz.sha256" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$TAG.tar.gz.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$TAG.tar.gz"
+          tar -xzf "$MODEL"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ranking-70k
+          path: ranking
+      - run: python models/full_feature_consensus.py individual --model ${{ matrix.model }} --chunk ${{ matrix.chunk }} --ranking ranking --out result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-individual-${{ matrix.model }}-${{ matrix.chunk }}
+          path: result/individual.csv
+          if-no-files-found: error
+  combine:
+    needs: individual
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile models/full_feature_consensus.py
+      - run: pip install -r models/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ranking-70k
+          path: ranking
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: full-individual-*
+          path: individual_parts
+      - run: python models/full_feature_consensus.py combine-individual --root individual_parts --ranking ranking --out consensus
+      - uses: actions/upload-artifact@v4
+        with:
+          name: consensus-70k
+          path: consensus/
+          if-no-files-found: error
+  reduced:
+    needs: combine
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        chunk: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile models/full_feature_consensus.py
+      - run: pip install -r models/requirements.txt
+      - name: Restore fixed data and trained models
+        run: |
+          set -euo pipefail
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          MODEL=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["model_archive"])')
+          gh release download "$TAG" --pattern "$TAG.tar.gz" --pattern "$TAG.tar.gz.sha256" --pattern "$MODEL" --pattern "$MODEL.sha256"
+          sha256sum -c "$TAG.tar.gz.sha256"
+          sha256sum -c "$MODEL.sha256"
+          tar -xzf "$TAG.tar.gz"
+          tar -xzf "$MODEL"
+      - uses: actions/download-artifact@v4
+        with:
+          name: consensus-70k
+          path: consensus
+      - run: python models/full_feature_consensus.py reduced --chunk ${{ matrix.chunk }} --consensus consensus --out result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-reduced-${{ matrix.chunk }}
+          path: |
+            result/reduced.csv
+            result/metrics.json
+            result/full_training_baseline.json
+          if-no-files-found: error
+  summarize:
+    needs: reduced
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile models/full_feature_consensus.py
+      - run: pip install -r models/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ranking-70k
+          path: ranking
+      - uses: actions/download-artifact@v4
+        with:
+          name: consensus-70k
+          path: consensus
+      - run: pip install matplotlib==3.10.1
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: full-reduced-*
+          path: reduced_parts
+      - run: python models/full_feature_consensus.py summarize --root reduced_parts --ranking ranking --consensus consensus --out summary
+      - run: cat summary/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-feature-consensus-summary
+          path: |
+            ranking/
+            consensus/
+            summary/
+          if-no-files-found: error
+      - name: Persist full-data results
+        run: |
+          TAG=$(python -c 'import json;print(json.load(open("configs/selected_model.json"))["dataset_release"])')
+          FILE="feature-full-summary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tar.gz"
+          tar -czf "$FILE" ranking consensus summary
+          sha256sum "$FILE" > "$FILE.sha256"
+          gh release upload "$TAG" "$FILE" "$FILE.sha256"
